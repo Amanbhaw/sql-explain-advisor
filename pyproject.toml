@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "sql-explain-advisor"
+version = "0.1.0"
+description = "Parse PostgreSQL EXPLAIN (ANALYZE) output and suggest missing indexes + query fixes. Zero-dependency."
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+authors = [{name = "Aman Bhawsar"}]
+keywords = ["postgresql","sql","explain","index","query-optimization","database","performance"]
+dependencies = []
+[tool.setuptools.packages.find]
+where = ["src"]
