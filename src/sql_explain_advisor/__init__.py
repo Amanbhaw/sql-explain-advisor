@@ -1,11 +1,52 @@
 """
 sql-explain-advisor — parse PostgreSQL EXPLAIN (ANALYZE) output and suggest fixes.
 Detects Seq Scans with low selectivity (missing indexes), nested-loop amplification,
-disk sorts, and SELECT * bloat. Pure Python, zero dependencies.
+disk sorts, and SELECT * bloat. Accepts both the default TEXT format and
+EXPLAIN (ANALYZE, FORMAT JSON) output. Pure Python, zero dependencies.
 """
-import re
+import re, json as _json
+
+
+def _json_to_text(explain: str) -> str:
+    """If `explain` is EXPLAIN (FORMAT JSON) output, flatten its plan tree into the
+    text form the parser understands. Non-JSON input is returned unchanged, so plain
+    text EXPLAIN keeps working exactly as before."""
+    s = explain.strip()
+    if not (s.startswith("[") or s.startswith("{")):
+        return explain
+    try:
+        data = _json.loads(s)
+    except (ValueError, _json.JSONDecodeError):
+        return explain
+    root = data[0] if isinstance(data, list) and data else data
+    if not isinstance(root, dict) or "Plan" not in root:
+        return explain
+    out = []
+    def walk(node):
+        nt = node.get("Node Type", "")
+        rows = node.get("Actual Rows", 0)
+        loops = node.get("Actual Loops", 1)
+        label = f"{nt} on {node['Relation Name']}" if nt == "Seq Scan" and "Relation Name" in node else nt
+        out.append(f"{label}  (actual time=0.00..0.00 rows={rows} loops={loops})")
+        if "Filter" in node:
+            out.append(f"  Filter: ({node['Filter']}")
+        if "Rows Removed by Filter" in node:
+            out.append(f"  Rows Removed by Filter: {node['Rows Removed by Filter']}")
+        if str(node.get("Sort Method", "")).startswith("external"):
+            out.append("  Sort Method: external merge")
+        h, rd = node.get("Shared Hit Blocks"), node.get("Shared Read Blocks")
+        if h is not None or rd is not None:
+            out.append(f"  Buffers: shared hit={h or 0} read={rd or 0}")
+        for child in node.get("Plans", []):
+            walk(child)
+    walk(root["Plan"])
+    if "Execution Time" in root:
+        out.append(f"Execution Time: {root['Execution Time']}")
+    return "\n".join(out)
+
 
 def analyze(sql: str, explain: str):
+    explain = _json_to_text(explain)
     findings = []
     nested = "Nested Loop" in explain
     disk_sort = "external merge" in explain
