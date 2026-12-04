@@ -7,7 +7,7 @@ version = "0.1.1"
 description = "Parse PostgreSQL EXPLAIN (ANALYZE) output and suggest missing indexes + query fixes. Zero-dependency."
 readme = "README.md"
 requires-python = ">=3.8"
-license = {text = "MIT"}
+license = {text = "AGPL-3.0-or-later"}
 authors = [{name = "Aman Bhawsar"}]
 keywords = ["postgresql","sql","explain","index","query-optimization","database","performance"]
 dependencies = []
