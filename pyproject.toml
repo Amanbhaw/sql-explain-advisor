@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "sql-explain-advisor"
-version = "0.1.1"
+version = "0.2.0"
 description = "Parse PostgreSQL EXPLAIN (ANALYZE) output and suggest missing indexes + query fixes. Zero-dependency."
 readme = "README.md"
 requires-python = ">=3.8"
