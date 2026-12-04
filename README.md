@@ -10,4 +10,4 @@ report(sql, explain_output)
 Detects: low-selectivity Seq Scans (missing index), nested-loop amplification, disk sorts, SELECT * bloat.
 Honest: suggestions are heuristic from the plan — always verify with EXPLAIN before/after on your DB.
 
-MIT © Aman Bhawsar
+Dual-licensed: AGPL-3.0 (free) OR commercial (paid, for closed/proprietary use). See LICENSE. Commercial: https://github.com/Amanbhaw · https://fiverr.com/amanbhawsar198
