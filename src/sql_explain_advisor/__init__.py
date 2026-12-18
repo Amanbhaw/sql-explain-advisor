@@ -108,7 +108,7 @@ def analyze(sql: str, explain: str):
         sel = returned / scanned if scanned else 1.0
         if sel < 0.15 and scanned >= 1000:
             findings.append({
-                "type": "missing_index", "table": n["table"], "column": n["col"],
+                "type": "missing_index", "table": n["table"], "column": n["col"], "columns": n["expr"],
                 "scanned": scanned, "returned": returned, "selectivity": round(sel*100, 4),
                 "fix": f"CREATE INDEX CONCURRENTLY idx_{n['idxtbl']}_{n['col']} ON {n['table']} ({n['expr']});"
             })
@@ -140,8 +140,33 @@ def report(sql, explain):
     print(f"Execution: {r['execution_ms']} ms | buffers hit={r['buffers_hit']} read={r['buffers_read']}")
     for i, f in enumerate(r["findings"], 1):
         if f["type"] == "missing_index":
-            print(f"[{i}] MISSING INDEX on {f['table']}.{f['column']} "
+            print(f"[{i}] MISSING INDEX on {f['table']} ({f['columns']}) "
                   f"(scanned {f['scanned']}->{f['returned']}, sel {f['selectivity']}%)\n    {f['fix']}")
         else:
             print(f"[{i}] {f['type'].upper()}: {f['advice']}")
+    if not r["findings"]:
+        print("No issues found.")
     return r
+
+
+def _cli(argv=None):
+    """CLI: `sql-explain-advisor plan.txt` or pipe EXPLAIN output via stdin.
+    psql -c "EXPLAIN (ANALYZE) SELECT ..." | sql-explain-advisor --sql "SELECT ..." """
+    import argparse, sys
+    p = argparse.ArgumentParser(
+        prog="sql-explain-advisor",
+        description="Analyze PostgreSQL EXPLAIN (ANALYZE) output and suggest indexes + query fixes.")
+    p.add_argument("file", nargs="?", help="file with EXPLAIN output; omit to read stdin (pipe-friendly)")
+    p.add_argument("--sql", default="", help="the SQL query text (enables the SELECT * check)")
+    p.add_argument("--json", action="store_true", help="print findings as JSON instead of a report")
+    a = p.parse_args(argv)
+    try:
+        explain = open(a.file, encoding="utf-8").read() if a.file else sys.stdin.read()
+    except OSError as e:
+        p.error(str(e))
+    if not explain.strip():
+        p.error("no EXPLAIN input (give a file path or pipe EXPLAIN output via stdin)")
+    if a.json:
+        print(_json.dumps(analyze(a.sql, explain), indent=2))
+    else:
+        report(a.sql, explain)

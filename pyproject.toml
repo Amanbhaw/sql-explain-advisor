@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "sql-explain-advisor"
-version = "0.3.0"
+version = "0.4.0"
 description = "Parse PostgreSQL EXPLAIN (ANALYZE) output and suggest missing indexes + query fixes. Zero-dependency."
 readme = "README.md"
 requires-python = ">=3.8"
@@ -11,5 +11,7 @@ license = {text = "AGPL-3.0-or-later"}
 authors = [{name = "Aman Bhawsar"}]
 keywords = ["postgresql","sql","explain","index","query-optimization","database","performance"]
 dependencies = []
+[project.scripts]
+sql-explain-advisor = "sql_explain_advisor:_cli"
 [tool.setuptools.packages.find]
 where = ["src"]
