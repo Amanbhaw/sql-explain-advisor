@@ -1,8 +1,9 @@
 """
 sql-explain-advisor — parse PostgreSQL EXPLAIN (ANALYZE) output and suggest fixes.
-Detects Seq Scans with low selectivity (missing indexes), nested-loop amplification,
-disk sorts, and SELECT * bloat. Accepts both the default TEXT format and
-EXPLAIN (ANALYZE, FORMAT JSON) output. Pure Python, zero dependencies.
+Detects Seq Scans with low selectivity (missing indexes, incl. qualified and functional
+columns), stale statistics (planner estimate vs actual rows wildly off -> run ANALYZE),
+nested-loop amplification, disk sorts, hash-join disk spill, and SELECT * bloat. Accepts
+both the default TEXT format and EXPLAIN (ANALYZE, FORMAT JSON). Pure Python, zero deps.
 """
 import re, json as _json
 
@@ -11,6 +12,8 @@ def _json_to_text(explain: str) -> str:
     """If `explain` is EXPLAIN (FORMAT JSON) output, flatten its plan tree into the
     text form the parser understands. Non-JSON input is returned unchanged, so plain
     text EXPLAIN keeps working exactly as before."""
+    if not explain:
+        return ""
     s = explain.strip()
     if not (s.startswith("[") or s.startswith("{")):
         return explain
@@ -25,15 +28,18 @@ def _json_to_text(explain: str) -> str:
     def walk(node):
         nt = node.get("Node Type", "")
         rows = node.get("Actual Rows", 0)
+        est = node.get("Plan Rows", rows)
         loops = node.get("Actual Loops", 1)
         label = f"{nt} on {node['Relation Name']}" if nt == "Seq Scan" and "Relation Name" in node else nt
-        out.append(f"{label}  (actual time=0.00..0.00 rows={rows} loops={loops})")
+        out.append(f"{label}  (cost=0.00..0.00 rows={est} width=0) (actual time=0.00..0.00 rows={rows} loops={loops})")
         if "Filter" in node:
             out.append(f"  Filter: ({node['Filter']}")
         if "Rows Removed by Filter" in node:
             out.append(f"  Rows Removed by Filter: {node['Rows Removed by Filter']}")
         if str(node.get("Sort Method", "")).startswith("external"):
             out.append("  Sort Method: external merge")
+        if node.get("Hash Batches", 1) and node.get("Hash Batches", 1) > 1:
+            out.append(f"  Hash Batches: {node['Hash Batches']}")
         h, rd = node.get("Shared Hit Blocks"), node.get("Shared Read Blocks")
         if h is not None or rd is not None:
             out.append(f"  Buffers: shared hit={h or 0} read={rd or 0}")
@@ -60,15 +66,39 @@ def analyze(sql: str, explain: str):
     cur = None
     nodes = []
     for ln in lines:
-        m = re.search(r"Seq Scan on (\w+)", ln)
+        m = re.search(r"Seq Scan on ([\w.]+)", ln)
         if m:
-            cur = {"table": m.group(1), "col": "id", "rows": 0, "removed": 0, "loops": 1}
+            tbl = m.group(1)
+            cur = {"table": tbl, "idxtbl": tbl.split(".")[-1], "col": "id", "expr": "id",
+                   "rows": 0, "est": 0, "removed": 0, "loops": 1}
             a = re.search(r"actual time=[\d.]+\.\.[\d.]+ rows=(\d+) loops=(\d+)", ln)
             if a: cur["rows"], cur["loops"] = int(a.group(1)), int(a.group(2))
+            e = re.search(r"cost=[\d.]+\.\.[\d.]+ rows=(\d+)", ln)   # planner's estimated rows
+            if e: cur["est"] = int(e.group(1))
             nodes.append(cur)
         elif cur is not None:
-            f = re.search(r"Filter: \(+([\w.]+)", ln)
-            if f: cur["col"] = f.group(1)
+            f = re.search(r"Filter: \(+(.+)", ln)
+            if f:
+                expr = f.group(1).strip()
+                fn = re.match(r"([A-Za-z_]\w*)\s*\(\s*([\w.]+)", expr)  # func(col ...) -> functional index
+                eqcols, seen = [], set()
+                for c in re.findall(r"([A-Za-z_][\w.]*)\s*=", expr):   # equality columns (LHS of '=')
+                    col = c.split(".")[-1]                              # strip table/schema qualifier
+                    if col not in seen: seen.add(col); eqcols.append(col)
+                has_or = re.search(r"\bOR\b", expr, re.I)
+                if fn:
+                    col = fn.group(2).split(".")[-1]
+                    cur["col"], cur["expr"] = col, f"{fn.group(1)}({col})"
+                elif len(eqcols) > 1 and not has_or:
+                    # composite index for AND-ed equalities (classic multi-tenant: tenant_id + filter col)
+                    cur["col"], cur["expr"] = "_".join(eqcols), ", ".join(eqcols)
+                elif eqcols:
+                    cur["col"] = cur["expr"] = eqcols[0]
+                else:
+                    tok = re.match(r"([\w.]+)", expr)                  # range/LIKE/etc: single column
+                    if tok:
+                        col = tok.group(1).split(".")[-1]
+                        cur["col"], cur["expr"] = col, col
             r = re.search(r"Rows Removed by Filter:\s*(\d+)", ln)
             if r: cur["removed"] = int(r.group(1))
 
@@ -80,12 +110,27 @@ def analyze(sql: str, explain: str):
             findings.append({
                 "type": "missing_index", "table": n["table"], "column": n["col"],
                 "scanned": scanned, "returned": returned, "selectivity": round(sel*100, 4),
-                "fix": f"CREATE INDEX CONCURRENTLY idx_{n['table']}_{n['col']} ON {n['table']} ({n['col']});"
+                "fix": f"CREATE INDEX CONCURRENTLY idx_{n['idxtbl']}_{n['col']} ON {n['table']} ({n['expr']});"
             })
+        # stale statistics: planner's row estimate wildly off from actual -> bad plan choices
+        act = returned
+        est = n["est"] * n["loops"]
+        if act >= 100:
+            ratio = max(act, est) / max(1, min(act, est))
+            if ratio >= 10:
+                findings.append({
+                    "type": "stale_stats", "table": n["table"],
+                    "estimated": n["est"], "actual": n["rows"], "ratio": round(ratio, 1),
+                    "advice": f"Planner estimate ({n['est']}) is {ratio:.0f}x off from actual ({n['rows']}) "
+                              f"on {n['table']}; run ANALYZE {n['table']}; (stale stats cause bad plans)."
+                })
     if nested and len(nodes) > 1:
         findings.append({"type": "nested_loop", "advice": "Index the inner join/filter key to remove O(N*M) amplification."})
     if disk_sort:
         findings.append({"type": "disk_sort", "advice": "Add an ORDER BY index or raise work_mem to avoid disk spill."})
+    hb = re.search(r"Hash Batches:\s*(\d+)", explain)
+    if hb and int(hb.group(1)) > 1:
+        findings.append({"type": "hash_spill", "advice": "Hash join spilled to disk (multiple batches); raise work_mem to keep it in memory."})
     if re.search(r"select \*", sql, re.I):
         findings.append({"type": "select_star", "advice": "Replace SELECT * with explicit columns to cut heap + network I/O."})
     return {"execution_ms": exec_ms, "buffers_hit": hit, "buffers_read": read, "findings": findings}
